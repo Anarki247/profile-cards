@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="135" height="22" viewBox="0 0 135 22" role="img" aria-labelledby="label">
+  <title id="label">GitHub Actions Daily</title>
+  <rect width="135" height="22" rx="5" fill="#292e40"/>
+  <path d="M93 0H130q5 0 5 5v12q0 5-5 5H93Z" fill="#b9a2fa"/>
+  <g font-family="Segoe UI,Helvetica,Arial,sans-serif" font-size="11.5" text-anchor="middle" font-weight="600">
+    <text x="46.5" y="15" fill="#f4f6ff">GitHub Actions</text>
+    <text x="114" y="15" fill="#151a29">Daily</text>
+  </g>
+</svg>

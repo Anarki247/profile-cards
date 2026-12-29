@@ -1,0 +1,84 @@
+name: Profile Cards
+description: Preview or publish GitHub activity and Steam Workshop cards in a profile README.
+inputs:
+  github-username:
+    description: GitHub login. Leave empty to use the repository owner.
+    default: ''
+  steam-account:
+    description: SteamID64, custom name from /id/name, or Steam Community profile URL.
+    default: ''
+  steam-mode:
+    description: 'Steam source: public, api, or items.'
+    default: public
+  steam-items:
+    description: Comma-separated numeric Workshop item IDs for items mode.
+    default: ''
+  steam-api-key:
+    description: Steam Web API key for api mode. Pass it through a repository secret.
+    default: ''
+  github-token:
+    description: Token for reading GitHub activity. Publishing uses checkout credentials.
+    default: ${{ github.token }}
+  game-icons:
+    description: Include game icons in Steam Workshop cards.
+    default: 'true'
+  publish:
+    description: Set to true to write and push the cards on the default branch.
+    default: 'false'
+
+runs:
+  using: composite
+  steps:
+    - name: Render profile cards
+      id: render
+      shell: bash
+      working-directory: ${{ github.workspace }}
+      env:
+        PROFILE_GITHUB_USER: ${{ inputs.github-username }}
+        PROFILE_STEAM_ACCOUNT: ${{ inputs.steam-account }}
+        PROFILE_STEAM_MODE: ${{ inputs.steam-mode }}
+        PROFILE_STEAM_ITEMS: ${{ inputs.steam-items }}
+        STEAM_API_KEY: ${{ inputs.steam-api-key }}
+        GH_TOKEN: ${{ inputs.github-token }}
+        PROFILE_GAME_ICONS: ${{ inputs.game-icons }}
+        PUBLISH: ${{ inputs.publish }}
+        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        PYTHONNOUSERSITE: '1'
+        PYTHONDONTWRITEBYTECODE: '1'
+      run: |
+        set -euo pipefail
+        # -P prevents an unrelated working directory from shadowing the action package.
+        export PYTHONPATH="$GITHUB_ACTION_PATH"
+        if [[ "$PUBLISH" != true || -z "$DEFAULT_BRANCH" || "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]]; then
+          if [[ "$PUBLISH" == true ]]; then
+            echo '::notice::Publishing is restricted to the default branch. Showing a preview.'
+          fi
+          python3 -P -m profile_cards
+          exit 0
+        fi
+        if [[ "$(git symbolic-ref -q HEAD)" != "$GITHUB_REF" ]] || ! git diff --cached --quiet; then
+          echo '::error::Publishing needs a checkout of the default branch with no staged changes.'
+          exit 1
+        fi
+        python3 -P -m profile_cards --write
+        echo 'publish=true' >> "$GITHUB_OUTPUT"
+
+    - name: Commit and push generated files
+      if: steps.render.outputs.publish == 'true'
+      shell: bash
+      working-directory: ${{ github.workspace }}
+      env:
+        GIT_CONFIG_COUNT: '1'
+        GIT_CONFIG_KEY_0: core.hooksPath
+        GIT_CONFIG_VALUE_0: /dev/null
+      run: |
+        set -euo pipefail
+        git add -- README.md profile/history.json ':(glob)profile/cards/*.svg'
+        if git diff --cached --quiet; then
+          echo 'Profile cards are up to date.'
+          exit 0
+        fi
+        git -c user.name='github-actions[bot]' \
+          -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+          commit -m 'Refresh profile cards'
+        git push origin "HEAD:$GITHUB_REF"
