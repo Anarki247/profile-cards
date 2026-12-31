@@ -78,6 +78,11 @@ def run(args):
     heading = "Cards written locally" if args.write else "Preview only"
     if args.demo:
         heading += " · fictional data"
+    closed = f"{stats['closed']:,} closed"
+    project_scope = "Projects with merged PRs"
+    if stats["adopted"]:
+        closed += f" ({stats['adopted']:,} adopted)"
+        project_scope = "Projects with merged or adopted PRs"
     summary = f"""## {heading}
 
 {day} (UTC+8) · {len(assets)} SVGs
@@ -85,8 +90,8 @@ def run(args):
 | Card | Public statistics |
 | --- | --- |
 | GitHub | Commits {stats['commits']:,} · Non-fork repos {stats['repos']:,} · Stars {stats['stars']:,} |
-| External PRs | {stats['prs']:,} across {stats['projects']:,} projects · {stats['merged']:,} merged · {stats['open']:,} open · {stats['closed']:,} closed |
-| Projects with merged PRs | {stats['merged_projects']:,} projects · {stats['merged_project_stars']:,} stars |
+| External PRs | {stats['prs']:,} across {stats['projects']:,} projects · {stats['merged']:,} merged · {stats['open']:,} open · {closed} |
+| {project_scope} | {stats['accepted_projects']:,} projects · {stats['accepted_project_stars']:,} stars |
 """
     if sid:
         pictured = len({item["game"] for item in items.values() if "game_jpg" in item})

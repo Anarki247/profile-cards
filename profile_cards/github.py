@@ -5,6 +5,7 @@ from datetime import date, datetime, timedelta, timezone
 import re
 from urllib.parse import urlencode
 
+from .adoption import _Adoptions
 from .common import Problem, number, fetch, clean
 
 
@@ -126,7 +127,7 @@ def _commits(client, login, author):
 
 
 def _pulls(client, login, query):
-    pulls, seen, projects = [], set(), {}
+    pulls, seen, projects, details = [], set(), {}, {}
     for row in client.search("issues", query):
         num = number(row["number"])
         _require(num > 0 and row["user"]["login"].casefold() == login.casefold())
@@ -154,20 +155,25 @@ def _pulls(client, login, query):
                      and _public_name(info["base"]["repo"]).casefold() == key
                      and "merged_at" in info and info["state"] in ("open", "closed"))
             state = info["state"]
+            if state == "closed" and not info["merged_at"]:
+                details[(name, num)] = info
         if info.get("merged_at"):
             _require(state == "closed")
             state = "merged"
         pulls.append(dict(repo=name, number=num, title=clean(row["title"]), state=state,
                           url=f"https://github.com/{name}/pull/{num}", stars=stars, languages=[]))
-    return pulls
+    return pulls, details
 
 
 def _sample_languages(client, pulls):
     # Complete all required statistics before spending requests on optional details.
+    closed_files = {}
     for pull in pulls[:_LANGUAGE_PRS]:
         try:
             rows = client.get(f"repos/{pull['repo']}/pulls/{pull['number']}/files", per_page=100)
             _require(isinstance(rows, list))
+            if pull["state"] == "closed":
+                closed_files[(pull["repo"], pull["number"])] = rows
             names = set()
             for row in rows:
                 _, dot, ext = row["filename"].rpartition(".")
@@ -179,12 +185,14 @@ def _sample_languages(client, pulls):
                 break
         except (KeyError, TypeError, AttributeError):
             continue
+    return closed_files
 
 
 def collect(username: str, token: str = "") -> dict:
     """Return public profile data, including all indexed default-branch commits.
 
     Repositories exclude forks. PRs and issues exclude the user's own repositories.
+    Closed PRs with a verified, credited upstream patch also carry adopted_sha.
     Languages sample the first 100 changed filenames of up to 12 newest PRs.
     An empty language list can mean unsampled, inaccessible or unrecognized files.
     """
@@ -204,8 +212,12 @@ def collect(username: str, token: str = "") -> dict:
         external = f"{author} -user:{login}"
         by_repo = _commits(client, login, author)
         issues, _ = client.search_page("issues", external + " is:issue", size=1)
-        prs = _pulls(client, login, external + " is:pr")
-        _sample_languages(client, prs)
+        prs, details = _pulls(client, login, external + " is:pr")
+        files = _sample_languages(client, prs)
+        adoptions = _Adoptions(client.get, profile)
+        for pull in prs:
+            key = (pull["repo"], pull["number"])
+            adoptions.check(pull, details.get(key), files.get(key))
         return dict(login=login, display_name=display_name, created_at=created_at, repos=repos,
                     commits=sum(by_repo.values()), by_repo=by_repo, issues=issues, prs=prs)
     except (KeyError, TypeError, ValueError, AttributeError) as exc:

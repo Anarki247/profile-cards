@@ -20,10 +20,19 @@ def crop(value, limit):
     return value
 
 
+def pull_status(pr):
+    """Keep the GitHub state intact while displaying verified adoptions separately."""
+    sha = pr.get("adopted_sha")
+    if pr["state"] == "closed" and isinstance(sha, str) and re.fullmatch(r"[a-fA-F0-9]{40}", sha):
+        return "adopted"
+    return pr["state"]
+
+
 # Reference metric: https://github.com/Sagargupta16/oss-contributions-card-action/blob/9ddba621c1c7f5b814de06d823732e6145ceb6ff/oss_contributions_card.py#L366-L385
-def reach(rows):
-    accepted={r['repo'].casefold():r['stars'] for r in rows if r["state"]=="merged"}
-    return len(accepted),sum(accepted.values())
+def reach(rows, *, include_adopted=False):
+    accepted = {r["repo"].casefold(): r["stars"] for r in rows
+                if r["state"] == "merged" or (include_adopted and pull_status(r) == "adopted")}
+    return len(accepted), sum(accepted.values())
 
 
 font='Segoe UI, -apple-system, BlinkMacSystemFont, Arial, Microsoft YaHei, sans-serif'
@@ -64,15 +73,17 @@ def count_text(n, label):
 
 
 def pull_row(pr, index, group_size):
-    status = pr["state"].title()
+    status = pull_status(pr).title()
+    adopted = status == "Adopted"
     color, muted, bg = {
         "Merged": ("#cba4ff", "#352455", "#1c1931"),
+        "Adopted": ("#82ddfa", "#17435c", "#131f30"),
         "Open": ("#6cd7a1", "#12332e", "#141426"),
         "Closed": ("#ff979e", "#4c2339", "#191426"),
     }[status]
     owner, name = pr["repo"].split("/")
     title = clean(pr["title"])
-    desc = crop(title, 45)
+    desc = crop(title, 31 if adopted else 45)
     tag = f"#{pr['number']}"
     full = f"{pr['repo']} {tag} · {status} · {pr['stars']:,} stars · {title}"
     art = f'<rect width="420" height="87" fill="{bg}"/>'
@@ -82,14 +93,23 @@ def pull_row(pr, index, group_size):
     if index + 1 < group_size:
         art += line(28, 40, "M0 0v47", "#423d60", 1, 1.4)
     art += f'<circle cx="28" cy="26" r="13" fill="{muted}"/>'
-    art += line(20, 18, ICONS["Merged"] if status == "Merged" else pricon, color, .8, 1.85)
-    art += text(52, 30, crop(name, 24), 17, 650, spacing=-.25)
-    art += line(318, 17, ICONS["Stars"], "#f8c76c", .8, 1.8)
-    art += text(399, 30, f"{pr['stars']:,}", 14, 600, "#f3d399", align="end")
+    icon = ICONS["Commits"] if adopted else ICONS["Merged"] if status == "Merged" else pricon
+    art += line(20, 18, icon, color, .8, 1.85)
+    art += text(52, 30, crop(name, 22 if adopted else 24), 17, 650, spacing=-.25)
+    art += line(324 if adopted else 318, 17, ICONS["Stars"], "#f8c76c", .8, 1.8)
+    stars = f"{pr['stars']:,}"
+    art += text(399, 30, stars, min(14, 96 / len(stars)) if adopted else 14,
+                600, "#f3d399", align="end")
     art += text(52, 52, desc, 14, 430, "#d1d1e3")
     art += text(52, 73, status, 12.5, 600, color)
-    art += text(108, 73, crop(tag + "  ·  " + owner, 36), 12.5, 440, "#a7a8c4")
-    art += line(387, 62, "M0 10 10 0M1 0h9v9", "#9d9abc", 1, 1.45)
+    if adopted:
+        art += text(115, 73, crop(tag + "  ·  " + owner, 24), 12.5, 440, "#a7a8c4")
+        art += f'<rect x="324" y="49" width="82" height="27" rx="8" fill="{muted}"/>'
+        art += text(334, 67, "Commit", 12.5, 600, color)
+        art += line(388, 57, "M0 10 10 0M1 0h9v9", color, .88, 1.5)
+    else:
+        art += text(108, 73, crop(tag + "  ·  " + owner, 36), 12.5, 440, "#a7a8c4")
+        art += line(387, 62, "M0 10 10 0M1 0h9v9", "#9d9abc", 1, 1.45)
     return svg(full, art, 420, 87)
 
 
@@ -132,13 +152,16 @@ def search_link(terms, kind):
 
 def totals(gh):
     prs = gh["prs"]
-    accepted, stars = reach(prs)
+    merged, merged_stars = reach(prs)
+    accepted, accepted_stars = reach(prs, include_adopted=True)
     return dict(commits=gh["commits"], repos=len(gh["repos"]), stars=sum(gh["repos"].values()),
                 issues=gh["issues"], prs=len(prs), projects=len({p["repo"].casefold() for p in prs}),
                 merged=sum(p["state"] == "merged" for p in prs),
                 open=sum(p["state"] == "open" for p in prs),
                 closed=sum(p["state"] == "closed" for p in prs),
-                merged_projects=accepted, merged_project_stars=stars)
+                adopted=sum(pull_status(p) == "adopted" for p in prs),
+                merged_projects=merged, merged_project_stars=merged_stars,
+                accepted_projects=accepted, accepted_project_stars=accepted_stars)
 
 
 # The summary and every row share the same three 352-unit slots.
@@ -209,7 +232,8 @@ def panel_heading(col, label, metric):
     art = f'''<defs><linearGradient id="t"><stop stop-color="{PANELS[col]}"/><stop offset="1" stop-color="{TINTS[col]}"/></linearGradient></defs>
     <path fill="url(#t)" d="M0 46V14Q0 0 14 0H326Q340 0 340 14V46Z"/>'''
     art += text(16, 29, label, 15.6, 650)
-    art += text(324, 28, metric, 12.1, 600, ACCENTS[col], align="end")
+    size = min(12.1, 515 / len(metric)) if label == "PRs" else 12.1
+    art += text(324, 28, metric, size, 600, ACCENTS[col], align="end")
     return svg(f"{label} · {metric}", art, 340, 46)
 
 
@@ -269,7 +293,16 @@ def render(sid, day, gh, stats, steam, items):
         if source:
             art += embedded(source, name, 6, 0, inner, h)
         title = ET.fromstring(source)[0].text if source else " "
-        return image(name, svg(title, art, w, h), url, 46.5 if wide or not has_steam else 31)
+        width = 46.5 if wide or not has_steam else 31
+        if isinstance(url, tuple):
+            # GitHub renders each SVG as one image. Two adjacent crops give the PR
+            # and its upstream commit independent links within the same column.
+            left = 3 * w // 4
+            commit = f'<g transform="translate(-{left} 0)">{art}</g>'
+            return (image(name, svg(title, art, left, h), url[0], width * .75)
+                    + image(name + "-commit", svg("Upstream commit · " + title, commit, w-left, h),
+                            url[1], width * .25))
+        return image(name, svg(title, art, w, h), url, width)
 
     def row(entries):
         # One em mirrors the native disclosure marker. No inter-image whitespace.
@@ -286,6 +319,14 @@ def render(sid, day, gh, stats, steam, items):
     sole = next(iter(merged), "")
     label = sole+" stars" if stats["merged_projects"]==1 and len(sole)<=7 else "Repo stars"
     sub = ("PR" if len(prs)==1 else "PRs")+" across "+count_text(stats["projects"],"project")
+    pr_metric = f"{stats['merged']} merged · {stats['open']} open"
+    note_text = "Each project with a merged PR counts once."
+    if stats["adopted"]:
+        label = "Repo stars"
+        sub = ("PR" if len(prs)==1 else "PRs") + " · " + count_text(stats["projects"], "project")
+        sub += f" · {stats['adopted']:,} adopted"
+        pr_metric = f"{stats['merged']:,} merged · {stats['adopted']:,} adopted · {stats['open']:,} open"
+        note_text = "Each repo with a merged or adopted PR counts once."
     cards = [
         make_card("github", "GitHub", "#141426", "#d1afff", clean(gh.get("display_name") or "") or user, f"Member since {joined}", [
             (ICONS["Commits"], f"{gh['commits']:,}", "Commits"),
@@ -293,7 +334,7 @@ def render(sid, day, gh, stats, steam, items):
             (ICONS["Stars"], f"{stats['stars']:,}", "Stars")]),
         make_card("prs", "External PRs", "#211826", "#ffd18b", f"{len(prs):,}", sub, [
             (ICONS["Merged"],stats["merged"],"Merged"),(pricon,stats["open"],"Open"),
-            (ICONS["Stars"],f"{stats['merged_project_stars']:,}",label)])]
+            (ICONS["Stars"],f"{stats['accepted_project_stars']:,}",label)])]
     if has_steam:
         cards.append(make_card("workshop", "Steam Workshop", "#0c182b", "#83daff", f"{steam['active']:,}", "Active subscriptions", [
             (ICONS["Lifetime subs"],f"{steam['lifetime']:,}","Lifetime subs"),
@@ -324,16 +365,26 @@ def render(sid, day, gh, stats, steam, items):
     take = 4-len(lead)
     personal = lead + extra_personal[:take] + [issue]
     extra_personal = extra_personal[take:]
-    for status in ("merged","open","closed"):
-        group = sorted((pr for pr in prs if pr["state"]==status),
+    ranks = dict.fromkeys(("merged", "adopted", "open", "closed"), 0)
+    for statuses in (("merged", "adopted"), ("open",), ("closed",)):
+        group = sorted((pr for pr in prs if pull_status(pr) in statuses),
                        key=lambda pr:(-pr["stars"],pr["repo"],-pr["number"]))
+        if "adopted" in statuses and stats["adopted"]:
+            first = next(i for i, pr in enumerate(group) if pull_status(pr) == "adopted")
+            if first >= 5:
+                group.insert(4, group.pop(first))
         for i,pr in enumerate(group):
-            projects.append((f"{status}-{i+1}",pull_row(pr,i,len(group)),pr["url"]))
+            status = pull_status(pr)
+            ranks[status] += 1
+            url = pr["url"]
+            if status == "adopted":
+                url = (url, f"https://github.com/{pr['repo']}/commit/{pr['adopted_sha']}")
+            projects.append((f"{status}-{ranks[status]}",pull_row(pr,i,len(group)),url))
     ordered = sorted(items.items(),key=lambda kv:(-kv[1]["active"],kv[0]))
     for i,(fid,item) in enumerate(ordered):
         workshop_rows.append((f"item-{i+1}",steam_row(i,item,ordered[0][1]["active"]),ITEM+fid))
     details = [("Public activity",count_text(gh["commits"],"commit")),
-               ("Pull requests",f"{stats['merged']} merged · {stats['open']} open"),
+               ("Pull requests" if len(pr_metric) <= 31 else "PRs", pr_metric),
                ("Most subscribed",f"Top 5 of {len(items)}" if len(items)>5 else count_text(len(items),"item"))]
     html.append(row([tile(key,panel_heading(i,*details[i]),None,i,46)
                      for i,key in enumerate(("activity","pulls","rank")[:len(cards)])]))
@@ -342,8 +393,7 @@ def render(sid, day, gh, stats, steam, items):
         html.append(row([tile(*(col[i] if i<len(col) else (f"empty-{j}-{i}",None,None)),j)
                          for j,col in enumerate(columns)]))
     note = panel_note(0, "Commits by repository", "Public default branches", chart)
-    info = panel_note(1, f"{stats['merged_project_stars']:,} project stars",
-                      "Each project with a merged PR counts once.")
+    info = panel_note(1, f"{stats['accepted_project_stars']:,} project stars", note_text)
     notes = [tile("scope", note, search_link(author,"commits"), 0, 66),
              tile("pr-note", info, None, 1, 66)]
     used = {lang for pr in prs for lang in pr["languages"]}

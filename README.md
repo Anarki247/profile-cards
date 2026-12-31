@@ -20,10 +20,10 @@
 | Card | At a glance | Expand to see |
 | --- | --- | --- |
 | **GitHub** | Public commits, repositories and stars | Commits by repository, personal projects and external issues |
-| **External PRs** | PR counts, merge status and project stars | Each PR’s title, number, repository and link |
+| **External PRs** | Merged, adopted and open PRs, project stars | Original PRs and links to the commits that adopted your patches |
 | **Steam Workshop** | Active and lifetime subscriptions, favorites and views | Your top five items and their games, with the rest one click away |
 
-Personal stars come from your own non-fork repositories. Project stars come from repositories that merged your PRs. Each repository counts once. [How the counts work](docs/guide.md#what-gets-published)
+**Adopted** means a PR was closed but its complete patch landed in an upstream commit credited to you. Project stars count each repository with a merged or adopted PR once. Personal stars come from your own non-fork repositories. [How the counts work](docs/guide.md#what-gets-published)
 
 ## Quick start
 

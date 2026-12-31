@@ -44,6 +44,65 @@ class CardTests(unittest.TestCase):
         self.assertIn("7,340", files["item-1.svg"])
         self.assertEqual(self.draw(), (body, files))
 
+    def test_only_complete_evidence_on_closed_prs_changes_the_display(self):
+        for pr in self.gh["prs"]:
+            pr["adopted_sha"] = "a" * 40 if pr["state"] != "closed" else "a" * 39
+        stats = render.totals(self.gh)
+        self.assertEqual((3, 2, 1, 0), tuple(stats[k] for k in ("merged", "open", "closed", "adopted")))
+        self.assertEqual((2, 2442), (stats["accepted_projects"], stats["accepted_project_stars"]))
+        body, files = self.draw()
+        self.assertNotIn("/commit/", body)
+        self.assertIn("PRs across 4 projects", files["overview.svg"])
+        self.assertIn("3 merged · 2 open", files["pulls.svg"])
+        self.assertIn("Closed", files["closed-1.svg"])
+
+    def test_adoption_is_separate_from_merges_and_links_both_sources(self):
+        prs = self.gh["prs"]
+        # A second contribution to an already counted repository, plus a new one.
+        prs[-1].update(repo="Demo-Lab/trails", adopted_sha="a" * 40)
+        prs.append(dict(prs[-1], repo="demo-lab/sky", number=24, stars=3000,
+                        url="https://github.com/demo-lab/sky/pull/24", adopted_sha="b" * 40))
+        stats = render.totals(self.gh)
+        self.assertEqual((3, 2, 2, 2), tuple(stats[k] for k in ("merged", "open", "closed", "adopted")))
+        self.assertEqual((2, 2442), (stats["merged_projects"], stats["merged_project_stars"]))
+        self.assertEqual((3, 5442), (stats["accepted_projects"], stats["accepted_project_stars"]))
+        body, files = self.draw()
+        self.assertIn("PRs · 5 projects · 2 adopted", files["overview.svg"])
+        self.assertIn("Repo stars 5,442", files["overview.svg"])
+        self.assertIn("3 merged · 2 adopted · 2 open", files["pulls.svg"])
+        self.assertIn("5,442 project stars", files["pr-note.svg"])
+        self.assertIn("Adopted", files["adopted-1.svg"])
+        self.assertIn("Commit", files["adopted-1-commit.svg"])
+        for pr in prs[-2:]:
+            self.assertEqual(pr["state"], "closed")
+            self.assertIn(f'href="{pr["url"]}"', body)
+            self.assertIn(f'href="https://github.com/{pr["repo"]}/commit/{pr["adopted_sha"]}"', body)
+        self.assertEqual(body.count("/commit/"), 2)
+        self.assertNotIn("closed-1.svg", files)
+
+    def test_adoption_links_fit_the_visible_and_expanded_columns(self):
+        prs = self.gh["prs"]
+        prs.extend(dict(prs[0], number=n, url=f"https://github.com/demo-lab/trails/pull/{n}")
+                   for n in (47, 48, 49))
+        for n in (1, 2):
+            prs.append(dict(prs[0], state="closed", repo="demo-lab/tiny", number=n, stars=1,
+                            url=f"https://github.com/demo-lab/tiny/pull/{n}", adopted_sha=str(n) * 40))
+        for steam, primary_width in ((True, 31), (False, 46.5)):
+            with self.subTest(steam=steam):
+                if not steam:
+                    self.sid, self.workshop, self.items = "", {}, {}
+                body, files = self.draw()
+                visible, expanded = body.split("more-prs.svg")
+                self.assertIn("adopted-1-commit.svg", visible)
+                self.assertIn("adopted-2-commit.svg", expanded)
+                for index, width in ((1, primary_width), (2, 46.5)):
+                    prefix = f"adopted-{index}"
+                    sizes = re.findall(fr'/{prefix}(?:-commit)?\.svg" width="([\d.]+)%"', body)
+                    self.assertEqual(list(map(float, sizes)), [width * .75, width * .25])
+                    left, right = [ET.fromstring(files[prefix + end]) for end in (".svg", "-commit.svg")]
+                    self.assertEqual(left.get("height"), right.get("height"))
+                    self.assertEqual(int(left.get("width")), 3 * int(right.get("width")))
+
     def test_github_only_and_no_activity(self):
         self.sid, self.workshop, self.items = "", {}, {}
         self.gh.update(display_name="", by_repo={}, prs=[], commits=0, repos={}, issues=0)
@@ -108,6 +167,17 @@ class CommandTests(unittest.TestCase):
             resolve.assert_not_called()
         self.assertFalse(self.root.exists())
         self.assertNotIn("Steam Workshop", self.out.getvalue())
+
+    def test_summary_and_history_keep_adopted_in_closed(self):
+        self.gh["prs"][-1]["adopted_sha"] = "f" * 40
+        with patch.object(cli.github, "collect", return_value=self.gh):
+            self.assertEqual(self.run_args("--write"), 0)
+        history = json.loads((self.root / "profile/history.json").read_text("utf-8"))
+        stats = next(iter(history.values()))["github"]
+        self.assertEqual((1, 1, 3), (stats["adopted"], stats["closed"], stats["merged"]))
+        self.assertEqual(stats["accepted_project_stars"], 2442)
+        self.assertIn("1 closed (1 adopted)", self.out.getvalue())
+        self.assertIn("Projects with merged or adopted PRs", self.out.getvalue())
 
     def test_public_mode_does_not_use_a_key(self):
         os.environ.update(STEAM_API_KEY="never-use-me", PROFILE_STEAM_ACCOUNT=self.sid,

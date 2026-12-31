@@ -1,5 +1,6 @@
 """Public GitHub REST fixtures. No credentials, network or disk writes."""
 
+from copy import deepcopy
 from datetime import date
 import unittest
 from unittest.mock import patch
@@ -140,6 +141,105 @@ class CollectorTests(unittest.TestCase):
         self.detail["user"] = {"login": "Elsewhere"}
         with self.assertRaises(Problem):
             github.collect("Owner")
+
+    def adoption_fixture(self):
+        self.profile["id"] = 42
+        me = {"login": "OWNER", "id": 42}
+        path = "/repos/" + PROJECT
+        changes = [dict(filename=filename, sha=char * 40, status="modified",
+                        additions=1, deletions=1, patch="@@ -1 +1 @@\n-old\n+" + char)
+                   for filename, char in (("main.go", "a"), ("test.go", "b"))]
+        self.project["default_branch"] = "main"
+        pr = dict(number=1, user=me, base={"repo": self.project, "ref": "main"}, head={"sha": "c" * 40},
+                  state="closed", merged_at=None, changed_files=2, created_at=CREATED,
+                  closed_at="2018-02-05T10:00:30Z")
+        credited = dict(commit(1), author=me, parents=[{"sha": "d" * 40}],
+                        commit={"committer": {"date": "2018-02-05T10:00:00Z"}})
+        upstream = dict(credited, files=deepcopy(changes[::-1]))
+        commit_path = path + "/commits/" + credited["sha"]
+        responses = {path + "/commits": [credited], commit_path: upstream,
+                     commit_path + "/pulls": [dict(merged_at=pr["closed_at"], user={"id": 101})],
+                     path + "/contributors": [dict(me, contributions=1)],
+                     path + "/pulls/1": pr, path + "/pulls/1/files": changes}
+        original = self.respond
+
+        def mocked(url, label, *, headers):
+            parsed = urlsplit(url)
+            if parsed.path in responses:
+                if parsed.path.endswith("/commits"):
+                    self.assertEqual(parse_qs(parsed.query), {"author": ["Owner"], "per_page": ["100"]})
+                if parsed.path.endswith("/contributors") and parse_qs(parsed.query)["page"] == ["1"]:
+                    return [{"id": 300 + i, "contributions": 2} for i in range(100)]
+                self.calls.append((parsed.path, headers.get("Authorization")))
+                result = responses[parsed.path]
+                if isinstance(result, Problem):
+                    raise result
+                return result
+            return original(url, label, headers=headers)
+
+        github.fetch.side_effect = mocked
+        return pr, changes, credited, upstream, responses
+
+    def test_closed_pr_with_complete_credited_patch_on_default_branch(self):
+        pr, _, credited, _, _ = self.adoption_fixture()
+        rows = github.collect("Owner")["prs"]
+        self.assertNotEqual(pr["head"]["sha"], credited["sha"])
+        self.assertEqual(rows[-1]["adopted_sha"], credited["sha"])
+        self.assertEqual(rows[-1]["state"], "closed")
+        self.assertEqual(rows[-1]["languages"], ["Go"])
+        self.assertTrue(all("adopted_sha" not in row for row in rows[:-1]))
+        self.assertEqual(sum(p.endswith("/1/files") for p, _ in self.calls), 1)
+
+    def test_original_sha_backport_and_merged_resubmission(self):
+        pr, _, credited, _, responses = self.adoption_fixture()
+        pr["head"]["sha"] = credited["sha"]
+        credited["commit"]["committer"]["date"] = "2018-01-10T00:00:00Z"
+        self.assertEqual(github.collect("Owner")["prs"][-1]["adopted_sha"], credited["sha"])
+        with patch.dict(pr["base"], ref="release"):
+            self.assertNotIn("adopted_sha", github.collect("Owner")["prs"][-1])
+        related = "/repos/" + PROJECT + "/commits/" + credited["sha"] + "/pulls"
+        responses[related][0]["user"] = pr["user"]
+        self.assertNotIn("adopted_sha", github.collect("Owner")["prs"][-1])
+
+    def test_check_nearest_commit_first_in_a_busy_project(self):
+        _, _, credited, _, responses = self.adoption_fixture()
+        others = [dict(credited, sha=f"{i:040x}", commit={"committer": {"date": "2018-06-01T10:00:00Z"}})
+                  for i in range(2, 60)]
+        responses["/repos/" + PROJECT + "/commits"] = others + [credited]
+        self.assertEqual(github.collect("Owner")["prs"][-1]["adopted_sha"], credited["sha"])
+
+    def test_no_adoption_on_partial_uncredited_or_incomplete_changes(self):
+        pr, changes, credited, upstream, responses = self.adoption_fixture()
+        for obj, override in [
+            (credited, {"author": None}), (credited, {"parents": [{}, {}]}),
+            (upstream, {"author": {"login": "Owner", "id": 999}}),
+            (upstream, {"sha": "f" * 40}), (pr, {"changed_files": 3}),
+            (pr, {"merged_at": CREATED}), (pr, {"created_at": "2020-01-01T00:00:00Z"}),
+            (upstream, {"files": changes[:1]}), (upstream, {"files": changes * 2}),
+            (upstream, {"files": changes + [dict(changes[0], filename="extra.go")]}),
+            (changes[0], {"sha": "e" * 40}), (changes[0], {"filename": "different.go"}),
+            (changes[0], {"status": "added"}), (changes[0], {"patch": None}),
+            (changes[0], {"patch": "@@ -1 +1 @@\n-old\n+a "}),
+            (changes[0], {"additions": 2}),
+            (responses, {"/repos/" + PROJECT + "/commits": []}),
+            (responses, {"/repos/" + PROJECT + "/commits": Problem("HTTP 429")}),
+            (responses, {"/repos/" + PROJECT + "/contributors": []}),
+            (responses, {"/repos/" + PROJECT + "/contributors": [dict(id=42, contributions=0)]}),
+        ]:
+            with self.subTest(change=str(override)[:70]), patch.dict(obj, override):
+                self.assertNotIn("adopted_sha", github.collect("Owner")["prs"][-1])
+        del changes[0]["patch"], upstream["files"][1]["patch"]
+        self.assertNotIn("adopted_sha", github.collect("Owner")["prs"][-1])
+
+    def test_repeated_submissions_cannot_count_one_commit_twice(self):
+        pr, changes, _, _, responses = self.adoption_fixture()
+        self.prs.append(pull(4, "closed"))
+        path = "/repos/" + PROJECT + "/pulls/4"
+        responses[path] = dict(pr, number=4)
+        responses[path + "/files"] = changes
+        rows = github.collect("Owner")["prs"]
+        self.assertEqual(sum("adopted_sha" in row for row in rows), 1)
+        self.assertEqual(sum(p == "/repos/" + PROJECT + "/commits" for p, _ in self.calls), 1)
 
     def test_anonymous_fallback_for_restricted_installation(self):
         self.search_error = " HTTP 403"
